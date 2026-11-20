@@ -1,7 +1,7 @@
 # blog-rustfs-s3-backups
 
 Companion code for the blog post
-[Setting up RustFS S3 Storage with Docker for Kubernetes Backups](https://webuildyourcloud.com/setting-up-rustfs-s3-storage-with-docker-for-kubernetes-backups/).
+[Setting up RustFS S3 Storage with Docker for Kubernetes Backups](https://blog.bsdserver.nl/setting-up-rustfs-s3-storage-with-docker-for-kubernetes-backups/).
 
 It builds the setup from the post on two Ubuntu 24.04 VMs:
 
