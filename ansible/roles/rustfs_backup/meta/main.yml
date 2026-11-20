@@ -1,0 +1,12 @@
+---
+galaxy_info:
+  role_name: rustfs_backup
+  author: Patrick de Ruiter
+  description: PostgreSQL backup CronJobs that upload to RustFS with rc and alert ntfy on failure
+  license: MIT
+  min_ansible_version: "2.16"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - noble
+dependencies: []

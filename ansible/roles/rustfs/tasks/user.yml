@@ -1,0 +1,38 @@
+---
+- name: Read the policy of user {{ rustfs_user.name }}
+  ansible.builtin.command: docker exec {{ rustfs_container_name }} rc admin policy info local/ {{ rustfs_user.name }}-rw --json
+  register: rustfs_policy_info
+  changed_when: false
+  failed_when: rustfs_policy_info.rc not in [0, 5]
+
+- name: Create or update the policy of user {{ rustfs_user.name }}
+  vars:
+    rustfs_policy: "{{ lookup('ansible.builtin.template', 'policy.json.j2') | from_json }}"
+  ansible.builtin.command:
+    cmd: docker exec -i {{ rustfs_container_name }} rc admin policy create local/ {{ rustfs_user.name }}-rw /dev/stdin
+    stdin: "{{ rustfs_policy | to_json }}"
+  when: >-
+    rustfs_policy_info.rc != 0 or
+    (rustfs_policy_info.stdout | from_json).policy.policy.Statement != rustfs_policy.Statement
+  changed_when: true
+
+- name: Read user {{ rustfs_user.name }}
+  ansible.builtin.command: docker exec {{ rustfs_container_name }} rc admin user info local/ {{ rustfs_user.name }} --json
+  register: rustfs_user_info
+  changed_when: false
+  failed_when: rustfs_user_info.rc not in [0, 5]
+
+# An existing user keeps its secret; to rotate it, remove the user (rc admin user remove) and re-run.
+- name: Create user {{ rustfs_user.name }}
+  ansible.builtin.command: docker exec {{ rustfs_container_name }} rc admin user add local/ {{ rustfs_user.name }} {{ rustfs_user.secret_key }}
+  when: rustfs_user_info.rc != 0
+  changed_when: true
+  no_log: true
+
+- name: Attach the policy to user {{ rustfs_user.name }}
+  ansible.builtin.command: >-
+    docker exec {{ rustfs_container_name }} rc admin policy attach local/ {{ rustfs_user.name }}-rw --user {{ rustfs_user.name }}
+  when: >-
+    rustfs_user_info.rc != 0 or
+    (rustfs_user.name ~ '-rw') not in ((rustfs_user_info.stdout | from_json).policies | default([]))
+  changed_when: true

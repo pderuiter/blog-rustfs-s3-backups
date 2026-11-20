@@ -1,0 +1,42 @@
+---
+- name: Create namespace {{ rustfs_backup_job.namespace | default(rustfs_backup_job.name) }}
+  kubernetes.core.k8s:
+    api_version: v1
+    kind: Namespace
+    name: "{{ rustfs_backup_job.namespace | default(rustfs_backup_job.name) }}"
+    state: present
+
+- name: Create the credential Secrets for {{ rustfs_backup_job.name }}
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      - apiVersion: v1
+        kind: Secret
+        metadata:
+          name: rustfs-credentials
+          namespace: "{{ rustfs_backup_job.namespace | default(rustfs_backup_job.name) }}"
+        type: Opaque
+        stringData:
+          ACCESS_KEY: "{{ rustfs_backup_job.access_key }}"
+          SECRET_KEY: "{{ rustfs_backup_job.secret_key }}"
+      - apiVersion: v1
+        kind: Secret
+        metadata:
+          name: "{{ rustfs_backup_job.name | regex_replace('-backup$', '') }}-db-password"
+          namespace: "{{ rustfs_backup_job.namespace | default(rustfs_backup_job.name) }}"
+        type: Opaque
+        stringData:
+          password: "{{ rustfs_backup_job.db_password }}"
+  when: rustfs_backup_secret_source == 'kubernetes'
+  no_log: true
+
+- name: Create the ExternalSecrets for {{ rustfs_backup_job.name }}
+  kubernetes.core.k8s:
+    state: present
+    definition: "{{ lookup('ansible.builtin.template', 'externalsecrets.yml.j2') | ansible.builtin.from_yaml_all | list }}"
+  when: rustfs_backup_secret_source == 'external-secrets'
+
+- name: Create CronJob {{ rustfs_backup_job.name }}
+  kubernetes.core.k8s:
+    state: present
+    definition: "{{ lookup('ansible.builtin.template', 'cronjob.yml.j2') | ansible.builtin.from_yaml }}"

@@ -1,0 +1,39 @@
+---
+- name: Create bucket {{ rustfs_bucket.name }}
+  ansible.builtin.command: docker exec {{ rustfs_container_name }} rc bucket create local/{{ rustfs_bucket.name }}
+  when: rustfs_bucket.name not in ((rustfs_bucket_list.stdout | from_json)['items'] | map(attribute='key') | list)
+  changed_when: true
+
+- name: Read the versioning status of {{ rustfs_bucket.name }}
+  ansible.builtin.command: docker exec {{ rustfs_container_name }} rc bucket version info local/{{ rustfs_bucket.name }} --json
+  register: rustfs_versioning
+  changed_when: false
+
+- name: Enable versioning on {{ rustfs_bucket.name }}
+  ansible.builtin.command: docker exec {{ rustfs_container_name }} rc bucket version enable local/{{ rustfs_bucket.name }}
+  when: (rustfs_versioning.stdout | from_json).status != 'Enabled'
+  changed_when: true
+
+- name: Read the lifecycle rules of {{ rustfs_bucket.name }}
+  ansible.builtin.command: docker exec {{ rustfs_container_name }} rc bucket lifecycle rule export local/{{ rustfs_bucket.name }}
+  register: rustfs_lifecycle_current
+  changed_when: false
+
+# Same rules as the post (Step 7), with fixed IDs so they can be compared.
+- name: Write the lifecycle rules of {{ rustfs_bucket.name }}
+  vars:
+    rustfs_expire_days: "{{ rustfs_bucket.expire_days | default(15) | int }}"
+    rustfs_noncurrent_days: "{{ rustfs_bucket.noncurrent_expire_days | default(7) | int }}"
+    rustfs_lifecycle:
+      rules: >-
+        {{ [] if rustfs_expire_days | int == 0 else [
+          {'id': 'expire-' ~ rustfs_expire_days ~ 'd', 'status': 'Enabled',
+           'expiration': {'days': rustfs_expire_days | int},
+           'noncurrentVersionExpiration': {'noncurrentDays': rustfs_noncurrent_days | int}},
+          {'id': 'purge-expired-delete-markers', 'status': 'Enabled',
+           'expiration': {}, 'expiredObjectDeleteMarker': true}] }}
+  ansible.builtin.command:
+    cmd: docker exec -i {{ rustfs_container_name }} rc bucket lifecycle rule import local/{{ rustfs_bucket.name }} /dev/stdin
+    stdin: "{{ rustfs_lifecycle | to_json }}"
+  when: (rustfs_lifecycle_current.stdout | from_json).rules != rustfs_lifecycle.rules
+  changed_when: true

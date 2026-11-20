@@ -1,0 +1,91 @@
+---
+# The post's "Restoring a Backup", against the demo database of tests/demo-db.yml:
+# restore the newest dump with the job's own RustFS user into an empty database
+# gitlab_restore and count the rows (500).
+#   ansible-playbook tests/restore.yml
+- name: Restore the newest backup into an empty database
+  hosts: k8s
+  vars:
+    ansible_python_interpreter: "{{ k3s_python_venv }}/bin/python"
+    restore_job: "{{ rustfs_backup_jobs[0] }}"
+    restore_ns: "{{ rustfs_backup_jobs[0].namespace | default(rustfs_backup_jobs[0].name) }}"
+    restore_app: "{{ rustfs_backup_jobs[0].name | regex_replace('-backup$', '') }}"
+  environment:
+    K8S_AUTH_KUBECONFIG: "{{ k3s_kubeconfig }}"
+  tasks:
+    - name: Find the demo database pod
+      kubernetes.core.k8s_info:
+        kind: Pod
+        namespace: gitlab
+        label_selectors: [app=gitlab-postgres]
+      register: restore_db_pod
+
+    - name: Recreate the empty database gitlab_restore
+      kubernetes.core.k8s_exec:
+        namespace: gitlab
+        pod: "{{ restore_db_pod.resources[0].metadata.name }}"
+        command: sh -c 'dropdb -U gitlab --if-exists gitlab_restore && createdb -U gitlab gitlab_restore'
+      changed_when: true
+
+    - name: Remove an earlier restore job
+      kubernetes.core.k8s:
+        api_version: batch/v1
+        kind: Job
+        name: "{{ restore_app }}-restore-test"
+        namespace: "{{ restore_ns }}"
+        state: absent
+        delete_options: {propagationPolicy: Foreground}
+        wait: true
+
+    - name: Run the restore job
+      kubernetes.core.k8s:
+        state: present
+        wait: true
+        wait_condition: {type: Complete, status: "True"}
+        wait_timeout: 300
+        definition:
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: "{{ restore_app }}-restore-test"
+            namespace: "{{ restore_ns }}"
+          spec:
+            backoffLimit: 0
+            template:
+              spec:
+                restartPolicy: Never
+                initContainers:
+                  - name: copy-rc
+                    image: "{{ rustfs_backup_rc_image | default('rustfs/rc:v0.1.38') }}"
+                    command: ["cp", "/usr/bin/rc", "/tools/rc"]
+                    volumeMounts: [{name: tools, mountPath: /tools}]
+                containers:
+                  - name: restore
+                    image: "{{ rustfs_backup_postgres_image | default('postgres:16.16-alpine') }}"
+                    command: ["bash", "-c"]
+                    args:
+                      - |
+                        set -eo pipefail
+                        RC=/tools/rc
+                        $RC alias set rustfs "{{ rustfs_backup_url }}" "$RUSTFS_ACCESS_KEY" "$RUSTFS_SECRET_KEY" --bucket-lookup path > /dev/null
+                        LATEST=$($RC object list "rustfs/{{ restore_job.bucket }}/db/" --json | sed -n 's/.*"key": "\(db\/[^"]*\)".*/\1/p' | sort | tail -1)
+                        echo "Restoring $LATEST"
+                        $RC object show "rustfs/{{ restore_job.bucket }}/$LATEST" | gunzip | \
+                          psql -v ON_ERROR_STOP=1 -q -h {{ restore_job.db_host }} -U {{ restore_job.db_user }} -d gitlab_restore > /dev/null
+                        echo "ROWS=$(psql -h {{ restore_job.db_host }} -U {{ restore_job.db_user }} -d gitlab_restore -tAc 'SELECT count(*) FROM demo')"
+                    env:
+                      - {name: RUSTFS_ACCESS_KEY, valueFrom: {secretKeyRef: {name: rustfs-credentials, key: ACCESS_KEY}}}
+                      - {name: RUSTFS_SECRET_KEY, valueFrom: {secretKeyRef: {name: rustfs-credentials, key: SECRET_KEY}}}
+                      - {name: PGPASSWORD, valueFrom: {secretKeyRef: {name: "{{ restore_app }}-db-password", key: password}}}
+                    volumeMounts: [{name: tools, mountPath: /tools, readOnly: true}]
+                volumes: [{name: tools, emptyDir: {}}]
+
+    - name: Read the restore log
+      ansible.builtin.command: /usr/local/bin/k3s kubectl logs -n {{ restore_ns }} job/{{ restore_app }}-restore-test -c restore
+      register: restore_log
+      changed_when: false
+      failed_when: "'ROWS=500' not in restore_log.stdout"
+
+    - name: Show the log
+      ansible.builtin.debug:
+        msg: "{{ restore_log.stdout_lines }}"

@@ -1,0 +1,7 @@
+---
+- name: Configure each backup job
+  ansible.builtin.include_tasks: job.yml
+  loop: "{{ rustfs_backup_jobs }}"
+  loop_control:
+    loop_var: rustfs_backup_job
+    label: "{{ rustfs_backup_job.name }}"

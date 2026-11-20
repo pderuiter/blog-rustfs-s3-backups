@@ -1,0 +1,37 @@
+# {{ ansible_managed }}
+services:
+  rustfs:
+    image: {{ rustfs_image }}
+    container_name: {{ rustfs_container_name }}
+    restart: unless-stopped
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_ACCESS_KEY_FILE: /run/secrets/rustfs_access_key
+      RUSTFS_SECRET_KEY_FILE: /run/secrets/rustfs_secret_key
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_OBS_LOG_DIRECTORY: ""
+    volumes:
+      - {{ rustfs_data_dir }}:/data
+      - ./secrets:/run/secrets:ro
+{% if rustfs_publish_ports | length > 0 %}
+    ports:
+{% for port in rustfs_publish_ports %}
+      - "{{ port }}"
+{% endfor %}
+{% endif %}
+    networks:
+      - traefik_network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.rustfs-s3.rule=Host(`{{ rustfs_host }}`)"
+      - "traefik.http.routers.rustfs-s3.entrypoints={{ rustfs_traefik_entrypoint }}"
+      - "traefik.http.routers.rustfs-s3.tls=true"
+      - "traefik.http.routers.rustfs-s3.tls.certresolver={{ rustfs_traefik_certresolver }}"
+      - "traefik.http.routers.rustfs-s3.service=rustfs-s3"
+      - "traefik.http.services.rustfs-s3.loadbalancer.server.port=9000"
+
+networks:
+  traefik_network:
+    name: {{ rustfs_traefik_network }}
+    external: true

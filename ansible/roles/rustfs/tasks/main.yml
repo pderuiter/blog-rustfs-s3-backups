@@ -1,0 +1,99 @@
+---
+- name: Check the root credentials
+  ansible.builtin.assert:
+    that:
+      - rustfs_root_access_key | length >= 3
+      - rustfs_root_secret_key | length >= 8
+      - rustfs_root_access_key != 'rustfsadmin'
+      - rustfs_root_secret_key != 'rustfsadmin'
+    fail_msg: Set rustfs_root_access_key and rustfs_root_secret_key (not the default rustfsadmin) in the vault.
+    quiet: true
+
+- name: Create the RustFS directory
+  ansible.builtin.file:
+    path: "{{ rustfs_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create the secrets and data directories (owned by the container user)
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ rustfs_uid }}"
+    group: "{{ rustfs_uid }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "{{ rustfs_dir }}/secrets", mode: "0700"}
+    - {path: "{{ rustfs_data_dir }}", mode: "0750"}
+
+- name: Write the root credentials
+  ansible.builtin.copy:
+    content: "{{ item.value }}\n"
+    dest: "{{ rustfs_dir }}/secrets/{{ item.name }}"
+    owner: "{{ rustfs_uid }}"
+    group: "{{ rustfs_uid }}"
+    mode: "0400"
+  loop:
+    - {name: rustfs_access_key, value: "{{ rustfs_root_access_key }}"}
+    - {name: rustfs_secret_key, value: "{{ rustfs_root_secret_key }}"}
+  loop_control:
+    label: "{{ item.name }}"
+  no_log: true
+  notify: Restart rustfs
+
+- name: Write docker-compose.yml
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ rustfs_dir }}/docker-compose.yml"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Create the Traefik network
+  community.docker.docker_network:
+    name: "{{ rustfs_traefik_network }}"
+    state: present
+
+- name: Start RustFS
+  community.docker.docker_compose_v2:
+    project_src: "{{ rustfs_dir }}"
+    state: present
+
+- name: Apply handler restarts before configuring RustFS
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for the health endpoint
+  ansible.builtin.command: docker exec {{ rustfs_container_name }} curl -fsS http://127.0.0.1:9000/health
+  register: rustfs_health
+  changed_when: false
+  retries: 20
+  delay: 3
+  until: rustfs_health.rc == 0
+
+# The alias lives inside the container (gone after a recreate), so it is set on every run.
+- name: Configure the rc alias "local" with the root credentials
+  ansible.builtin.command: >-
+    docker exec {{ rustfs_container_name }} sh -c
+    'rc alias set local http://127.0.0.1:9000 "$(cat /run/secrets/rustfs_access_key)" "$(cat /run/secrets/rustfs_secret_key)"'
+  changed_when: false
+
+- name: Read the buckets
+  ansible.builtin.command: docker exec {{ rustfs_container_name }} rc bucket list local/ --json
+  register: rustfs_bucket_list
+  changed_when: false
+
+- name: Configure each bucket
+  ansible.builtin.include_tasks: bucket.yml
+  loop: "{{ rustfs_buckets }}"
+  loop_control:
+    loop_var: rustfs_bucket
+    label: "{{ rustfs_bucket.name }}"
+
+- name: Configure each user
+  ansible.builtin.include_tasks: user.yml
+  loop: "{{ rustfs_users }}"
+  loop_control:
+    loop_var: rustfs_user
+    label: "{{ rustfs_user.name }}"

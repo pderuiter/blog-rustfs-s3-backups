@@ -1,0 +1,24 @@
+---
+# Endpoint the CronJobs upload to (Traefik + TLS in the post).
+rustfs_backup_url: https://backups.example.com
+rustfs_backup_ntfy_url: https://ntfy.example.com/backups
+
+# Credentials: "kubernetes" creates plain Secrets from the job values below.
+# "external-secrets" creates the post's ExternalSecrets instead; the values must
+# then already be in Vault.
+rustfs_backup_secret_source: kubernetes
+rustfs_backup_eso_store: vault-backend
+# Vault key per job for the RustFS user: "<prefix><access_key>", properties
+# access-key-id and secret-access-key.
+rustfs_backup_eso_rustfs_key_prefix: secret/kubernetes/rustfs/
+# Vault key per job for the DB password: "<prefix><app>-db", property "password".
+rustfs_backup_eso_db_key_prefix: secret/kubernetes/
+
+# [{name, schedule, bucket, db_host, db_user, db_name, db_password,
+#   access_key, secret_key, namespace (default: name)}]
+rustfs_backup_jobs: []
+
+# The rc binary is copied from this image into the job.
+rustfs_backup_rc_image: rustfs/rc:v0.1.38
+# Alpine: has CA certificates and a TLS-capable wget. Use your server's major version.
+rustfs_backup_postgres_image: postgres:16.16-alpine

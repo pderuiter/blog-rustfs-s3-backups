@@ -1,0 +1,29 @@
+---
+rustfs_dir: /opt/rustfs
+rustfs_image: rustfs/rustfs:1.0.6
+rustfs_container_name: rustfs
+# The image runs as this uid/gid; it must own the data directory and the secret files.
+rustfs_uid: 10001
+# Data on the host filesystem (a dedicated disk or ZFS dataset).
+rustfs_data_dir: /data-pool/backups
+
+# Root credentials (openssl rand -hex 10 / openssl rand -hex 32). Keep them in the vault.
+rustfs_root_access_key: ""
+rustfs_root_secret_key: ""
+
+# Traefik in front (see blog-traefik-letsencrypt-docker). The role creates the
+# external network if it does not exist yet.
+rustfs_host: backups.example.com
+rustfs_traefik_network: traefik_network
+rustfs_traefik_entrypoint: websecure
+rustfs_traefik_certresolver: production
+# Publish ports on the host as well (e.g. ["127.0.0.1:9000:9000"]); empty as in the post.
+rustfs_publish_ports: []
+
+# [{name, expire_days (default 15), noncurrent_expire_days (default 7)}]
+# Every bucket is versioned. expire_days 0 = no lifecycle rules.
+rustfs_buckets: []
+
+# One user per backup job, limited to one bucket by the policy "<name>-rw".
+# [{name, secret_key, bucket}]
+rustfs_users: []

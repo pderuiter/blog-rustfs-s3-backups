@@ -1,0 +1,9 @@
+---
+# cp vault.yml.example vault.yml && ansible-vault encrypt vault.yml
+# Root user of RustFS: openssl rand -hex 10 / openssl rand -hex 32
+vault_rustfs_root_access_key: change-me-access
+vault_rustfs_root_secret_key: change-me-0000000000000000000000000000000000000000000000000000
+# Secret of the RustFS user gitlab-backup: openssl rand -hex 24
+vault_rustfs_gitlab_backup_secret_key: change-me-000000000000000000000000000000000000
+# Password of the database the gitlab-backup CronJob dumps.
+vault_gitlab_db_password: change-me

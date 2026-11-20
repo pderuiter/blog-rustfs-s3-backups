@@ -1,0 +1,113 @@
+{% set ns = rustfs_backup_job.namespace | default(rustfs_backup_job.name) %}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ rustfs_backup_job.name }}
+  namespace: {{ ns }}
+spec:
+  schedule: "{{ rustfs_backup_job.schedule }}"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 3600
+      template:
+        spec:
+          restartPolicy: OnFailure
+          initContainers:
+            - name: copy-rc
+              image: {{ rustfs_backup_rc_image }}
+              command: ["cp", "/usr/bin/rc", "/tools/rc"]
+              volumeMounts:
+                - name: tools
+                  mountPath: /tools
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 16Mi
+                limits:
+                  cpu: 100m
+                  memory: 64Mi
+          containers:
+            - name: backup
+              image: {{ rustfs_backup_postgres_image }}
+              command: ["bash", "-c"]
+              args:
+                - |
+                  set -eo pipefail
+                  DATE=$(date -u +%Y-%m-%dT%H%M%SZ)
+                  BUCKET="{{ rustfs_backup_job.bucket }}"
+                  RUSTFS_URL="{{ rustfs_backup_url }}"
+                  NTFY_URL="{{ rustfs_backup_ntfy_url }}"
+                  JOB_NAME="{{ rustfs_backup_job.name }}"
+                  RC=/tools/rc
+
+                  # Send ntfy notification on failure
+                  notify_failure() {
+                    local exit_code=$?
+                    if [ $exit_code -ne 0 ]; then
+                      wget -qO /dev/null \
+                        --header="Title: Backup Failed: $JOB_NAME" \
+                        --header="Priority: high" \
+                        --header="Tags: rotating_light" \
+                        --post-data="$JOB_NAME failed at $DATE with exit code $exit_code" \
+                        "$NTFY_URL" 2>/dev/null || true
+                    fi
+                  }
+                  trap notify_failure EXIT
+
+                  # Configure rc and verify bucket access
+                  $RC alias set rustfs "$RUSTFS_URL" \
+                    "$RUSTFS_ACCESS_KEY" "$RUSTFS_SECRET_KEY" --bucket-lookup path > /dev/null
+                  $RC bucket list "rustfs/$BUCKET" > /dev/null
+                  echo "=== RustFS connection verified ==="
+
+                  # Dump and upload
+                  echo "=== Backing up PostgreSQL database ==="
+                  DUMP_FILE="/tmp/${JOB_NAME}-db-${DATE}.sql.gz"
+                  PGPASSWORD="$DB_PASSWORD" pg_dump \
+                    -h {{ rustfs_backup_job.db_host }} \
+                    -U {{ rustfs_backup_job.db_user }} -d {{ rustfs_backup_job.db_name }} \
+                    --no-owner --no-privileges | gzip > "$DUMP_FILE"
+
+                  SIZE=$(du -h "$DUMP_FILE" | cut -f1)
+                  echo "Database dump complete: $SIZE"
+
+                  $RC put --no-progress "$DUMP_FILE" \
+                    "rustfs/$BUCKET/db/${JOB_NAME}-db-${DATE}.sql.gz"
+                  echo "Uploaded to RustFS"
+
+                  rm -f "$DUMP_FILE"
+                  echo "=== Backup completed successfully ==="
+              env:
+                - name: RUSTFS_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: rustfs-credentials
+                      key: ACCESS_KEY
+                - name: RUSTFS_SECRET_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: rustfs-credentials
+                      key: SECRET_KEY
+                - name: DB_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ rustfs_backup_job.name | regex_replace('-backup$', '') }}-db-password
+                      key: password
+              volumeMounts:
+                - name: tools
+                  mountPath: /tools
+                  readOnly: true
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  cpu: 500m
+                  memory: 256Mi
+          volumes:
+            - name: tools
+              emptyDir: {}
